@@ -474,7 +474,10 @@ impl TestDatabase {
             .expect("failed to connect to the postgres admin database");
 
         admin
-            .execute(format!(r#"CREATE DATABASE "{}""#, database_name).as_str())
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"CREATE DATABASE "{}""#,
+                database_name
+            ))))
             .await
             .expect("failed to create temporary postgres interop test database");
 
@@ -494,23 +497,23 @@ impl TestDatabase {
             .expect("failed to connect to the postgres admin database for cleanup");
 
         admin
-            .execute(
-                format!(
-                    r#"
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"
 SELECT pg_terminate_backend(pid)
 FROM pg_stat_activity
 WHERE datname = '{database_name}'
   AND pid <> pg_backend_pid()
 "#,
-                    database_name = self.database_name
-                )
-                .as_str(),
-            )
+                database_name = self.database_name
+            ))))
             .await
             .expect("failed to terminate temporary postgres interop test database connections");
 
         admin
-            .execute(format!(r#"DROP DATABASE "{}""#, self.database_name).as_str())
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"DROP DATABASE "{}""#,
+                self.database_name
+            ))))
             .await
             .expect("failed to drop temporary postgres interop test database");
     }

@@ -164,7 +164,7 @@ impl PostgresPublicationFragment {
 ///     "WITH inputs AS (SELECT $1::text AS payload), published AS ({}) SELECT task_id FROM published",
 ///     fragment.sql()
 /// );
-/// let ids: Vec<String> = sqlx::query_scalar(&sql)
+/// let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
 ///     .bind(r#"{"name":"post"}"#)
 ///     .bind(&fragment.parameters()[0])
 ///     .fetch_all(&mut **tx).await?;

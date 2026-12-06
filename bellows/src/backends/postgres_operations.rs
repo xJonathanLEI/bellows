@@ -132,7 +132,8 @@ async fn query_task_id<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     query: PostgresPublishQuery<'_>,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query(query.sql)
+    // The publishing query is a parameterized insert; its values are bound below.
+    sqlx::query(sqlx::AssertSqlSafe(query.sql))
         .bind(query.task_name)
         .bind(query.payload_json)
         .bind(query.callback_id)
@@ -221,9 +222,11 @@ async fn initialize_connection(
 
         if let Some(schema) = schema {
             // All callers validate the identifier before opening connections.
-            sqlx::query(&format!("SET LOCAL search_path TO \"{schema}\""))
-                .execute(&mut *transaction)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SET LOCAL search_path TO \"{schema}\""
+            )))
+            .execute(&mut *transaction)
+            .await?;
         }
 
         sqlx::raw_sql(INITIALIZE_SCHEMA_SQL)
@@ -251,7 +254,7 @@ pub(super) struct PostgresTaskOperations {
 
 impl PostgresTaskOperations {
     pub(super) async fn begin_sweep(&self) -> Result<PostgresSweepWindow, sqlx::Error> {
-        let row = sqlx::query(&discovery_window_sql(&self.table_name))
+        let row = sqlx::query(sqlx::AssertSqlSafe(discovery_window_sql(&self.table_name)))
             .fetch_one(&self.pool)
             .await?;
         Ok(PostgresSweepWindow {
@@ -265,7 +268,7 @@ impl PostgresTaskOperations {
         window: &PostgresSweepWindow,
         last_seen_id: Option<i64>,
     ) -> Result<Vec<PostgresDiscoveryCandidate>, sqlx::Error> {
-        sqlx::query(&discovery_page_sql(&self.table_name))
+        sqlx::query(sqlx::AssertSqlSafe(discovery_page_sql(&self.table_name)))
             .bind(window.cutoff_unix_ms)
             .bind(window.upper_id)
             .bind(last_seen_id)
@@ -362,7 +365,7 @@ impl PostgresTaskOperations {
         let now_unix_ms = unix_timestamp_ms(now_system);
         let lease_expiration_unix_ms = instant_to_unix_ms(lease_expiration);
 
-        let claimed_row = sqlx::query(&claim_published_sql(&self.table_name))
+        let claimed_row = sqlx::query(sqlx::AssertSqlSafe(claim_published_sql(&self.table_name)))
             .bind(worker_id_db)
             .bind(lease_expiration_unix_ms)
             .bind(task_id_db)
@@ -388,14 +391,15 @@ impl PostgresTaskOperations {
                 })
             }
             None => {
-                let current = sqlx::query(&published_state_sql(&self.table_name))
-                    .bind(task_id_db)
-                    .bind(T::NAME)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|err| {
-                        ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err)))
-                    })?;
+                let current =
+                    sqlx::query(sqlx::AssertSqlSafe(published_state_sql(&self.table_name)))
+                        .bind(task_id_db)
+                        .bind(T::NAME)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(|err| {
+                            ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err)))
+                        })?;
 
                 let Some(current) = current else {
                     return Err(ClaimTaskError::TaskNotFound);
@@ -428,7 +432,7 @@ impl PostgresTaskOperations {
         let now_unix_ms = unix_timestamp_ms(now_system);
         let lease_expiration_unix_ms = instant_to_unix_ms(lease_expiration);
 
-        let claimed_row = sqlx::query(&claim_earliest_sql(&self.table_name))
+        let claimed_row = sqlx::query(sqlx::AssertSqlSafe(claim_earliest_sql(&self.table_name)))
             .bind(T::NAME)
             .bind(now_unix_ms)
             .bind(worker_id_db)
@@ -457,17 +461,16 @@ impl PostgresTaskOperations {
                 })
             }
             None => {
-                let earliest_available_from =
-                    sqlx::query(&earliest_availability_sql(&self.table_name))
-                        .bind(T::NAME)
-                        .bind(now_unix_ms)
-                        .fetch_one(&self.pool)
-                        .await
-                        .map_err(|err| {
-                            ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err)))
-                        })?
-                        .get::<Option<i64>, _>("available_from_unix_ms")
-                        .and_then(unix_ms_to_instant);
+                let earliest_available_from = sqlx::query(sqlx::AssertSqlSafe(
+                    earliest_availability_sql(&self.table_name),
+                ))
+                .bind(T::NAME)
+                .bind(now_unix_ms)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|err| ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err))))?
+                .get::<Option<i64>, _>("available_from_unix_ms")
+                .and_then(unix_ms_to_instant);
 
                 Err(ClaimTaskError::TaskUnavailable {
                     available_from: earliest_available_from,
@@ -491,7 +494,7 @@ impl PostgresTaskOperations {
         let now_unix_ms = unix_timestamp_ms(now_system);
         let lease_expiration_unix_ms = instant_to_unix_ms(lease_expiration);
 
-        let claimed_row = sqlx::query(&claim_singleton_sql(&self.table_name))
+        let claimed_row = sqlx::query(sqlx::AssertSqlSafe(claim_singleton_sql(&self.table_name)))
             .bind(T::NAME)
             .bind(T::NAME)
             .bind(worker_id_db)
@@ -515,14 +518,15 @@ impl PostgresTaskOperations {
                 })
             }
             None => {
-                let current = sqlx::query(&singleton_state_sql(&self.table_name))
-                    .bind(T::NAME)
-                    .bind(T::NAME)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|err| {
-                        ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err)))
-                    })?;
+                let current =
+                    sqlx::query(sqlx::AssertSqlSafe(singleton_state_sql(&self.table_name)))
+                        .bind(T::NAME)
+                        .bind(T::NAME)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(|err| {
+                            ClaimTaskError::Backend(Box::new(PostgresBackendError::Sqlx(err)))
+                        })?;
 
                 let Some(current) = current else {
                     return Err(ClaimTaskError::TaskNotFound);
@@ -550,7 +554,7 @@ impl PostgresTaskOperations {
         })?;
         let lease_expiration_unix_ms = instant_to_unix_ms(lease_expiration);
 
-        let result = sqlx::query(&renew_sql(&self.table_name))
+        let result = sqlx::query(sqlx::AssertSqlSafe(renew_sql(&self.table_name)))
             .bind(lease_expiration_unix_ms)
             .bind(task_id_db)
             .bind(worker_id_db)
@@ -581,7 +585,7 @@ impl PostgresTaskOperations {
         })?;
         let available_from_unix_ms = available_from.map(instant_to_unix_ms);
 
-        let result = sqlx::query(&fail_sql(&self.table_name))
+        let result = sqlx::query(sqlx::AssertSqlSafe(fail_sql(&self.table_name)))
             .bind(available_from_unix_ms)
             .bind(task_id_db)
             .bind(worker_id_db)
@@ -631,7 +635,7 @@ impl PostgresTaskOperations {
                 (finish_published_sql(&self.table_name), false)
             }
         };
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(task_id_db)
             .bind(worker_id_db)
             .bind(NOTIFY_CHANNEL)

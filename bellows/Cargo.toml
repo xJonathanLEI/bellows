@@ -16,10 +16,10 @@ required-features = ["postgres"]
 
 [features]
 default = ["in_memory", "sqlite", "postgres"]
-cloudflare = ["dep:futures-util", "dep:http", "serde_json", "dep:tokio-postgres", "dep:worker", "worker/tokio-postgres"]
+cloudflare = ["dep:futures-util", "dep:http", "serde/alloc", "serde/derive", "serde_json", "dep:tokio-postgres", "dep:worker", "worker/tokio-postgres"]
 in_memory = ["dep:rand", "serde_json"]
 sqlite = ["dep:rand", "sqlx", "serde_json"]
-postgres = ["dep:rand", "sqlx", "serde_json"]
+postgres = ["dep:rand", "sqlx", "serde/alloc", "serde/derive", "serde_json"]
 
 [dependencies]
 futures-util = { workspace = true, optional = true }

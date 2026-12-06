@@ -42,7 +42,7 @@ async fn main() {
         );
         let mut connection = PgConnection::connect(&database_url).await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
-        let ids: Vec<String> = sqlx::query_scalar(&sql)
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&name)
             .bind(&fragment.parameters()[0])
             .fetch_all(&mut *transaction)

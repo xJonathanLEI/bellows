@@ -332,7 +332,7 @@ async fn create_posts(
         fragment.sql(),
     );
     let mut tx = pool.begin().await?;
-    let ids: Vec<String> = sqlx::query_scalar(&sql)
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(names)
         .bind(&fragment.parameters()[0])
         .fetch_all(&mut *tx).await?;

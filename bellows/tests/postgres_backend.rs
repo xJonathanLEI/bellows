@@ -378,7 +378,7 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
                 .collect::<Vec<_>>();
             let mut transaction = connection.begin().await.unwrap();
             // Exactly one application + task statement, with the caller's bind before Bellows's.
-            let ids: Vec<String> = sqlx::query_scalar(&sql)
+            let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&expected)
                 .bind(&fragment.parameters()[0])
                 .fetch_all(&mut *transaction)
@@ -394,7 +394,7 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
                 0
             );
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&task_count_sql)
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(task_count_sql.as_str()))
                     .fetch_one(&mut observer)
                     .await
                     .unwrap(),
@@ -434,7 +434,7 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
         // Successful statements and receipt-validation failures both remain caller-owned.
         for invalid_receipt in [false, true] {
             let mut transaction = connection.begin().await.unwrap();
-            let mut ids: Vec<String> = sqlx::query_scalar(&sql)
+            let mut ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(vec!["rollback"])
                 .bind(&fragment.parameters()[0])
                 .fetch_all(&mut *transaction)
@@ -455,7 +455,7 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
                 0
             );
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&task_count_sql)
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(task_count_sql.as_str()))
                     .fetch_one(&mut observer)
                     .await
                     .unwrap(),
@@ -463,14 +463,14 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
             );
         }
         // Either insert can fail; neither application nor task rows survive.
-        connection.execute(format!(
+        connection.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE {}.bellows_tasks ADD CONSTRAINT reject_payload CHECK (payload_json NOT LIKE '%task_failure%')",
             schema.unwrap_or("public"),
-        ).as_str()).await.unwrap();
+        )))).await.unwrap();
         for name in ["rejected", "task_failure"] {
             let mut transaction = connection.begin().await.unwrap();
             assert!(
-                sqlx::query_scalar::<_, String>(&sql)
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(vec!["otherwise valid", name])
                     .bind(&fragment.parameters()[0])
                     .fetch_all(&mut *transaction)
@@ -486,7 +486,7 @@ async fn encoded_rows_compose_with_posts_and_share_the_callers_transaction() {
                 0
             );
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&task_count_sql)
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(task_count_sql.as_str()))
                     .fetch_one(&mut observer)
                     .await
                     .unwrap(),
@@ -532,7 +532,7 @@ async fn encoded_rows_return_exact_ids_through_postgres_bigint_max() {
             .await
             .unwrap();
         let mut transaction = connection.begin().await.unwrap();
-        let ids: Vec<String> = sqlx::query_scalar(&sql)
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&fragment.parameters()[0])
             .fetch_all(&mut *transaction)
             .await
@@ -1484,11 +1484,13 @@ async fn test_postgres_publishing_rows_notifications_and_execution() {
             (unit, AckTaskSpec::NAME, "null".to_owned(), false),
             (future_unit, AckTaskSpec::NAME, "null".to_owned(), true),
         ] {
-            let row = sqlx::query(&format!("SELECT * FROM {table} WHERE task_id = $1"))
-                .bind(i64::try_from(receipt.task_id).unwrap())
-                .fetch_one(&mut admin)
-                .await
-                .unwrap();
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT * FROM {table} WHERE task_id = $1"
+            )))
+            .bind(i64::try_from(receipt.task_id).unwrap())
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
             assert_eq!(row.get::<String, _>("task_name"), task_name);
             assert_eq!(row.get::<String, _>("payload_json"), payload);
             assert_eq!(row.get::<Option<String>, _>("task_unique_key"), None);
@@ -1551,10 +1553,11 @@ async fn test_postgres_publishing_rows_notifications_and_execution() {
                 .await
                 .unwrap();
         }
-        let remaining: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&mut admin)
-            .await
-            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&mut admin)
+                .await
+                .unwrap();
         assert_eq!(remaining, 0);
         if named_schema {
             let public: Option<String> =
@@ -2048,9 +2051,9 @@ mod publishing_transactions {
     }
 
     async fn counts(connection: &mut PgConnection, table: &str) -> (i64, i64) {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT (SELECT count(*) FROM business), (SELECT count(*) FROM {table})"
-        ))
+        )))
         .fetch_one(connection)
         .await
         .unwrap()
@@ -2069,7 +2072,7 @@ mod publishing_transactions {
             values: (&str, &str, Option<i64>, Option<i64>),
         ) -> Result<Vec<PgRow>, sqlx::Error> {
             self.queries += 1;
-            sqlx::query(sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(values.0)
                 .bind(values.1)
                 .bind(values.2)
@@ -2234,11 +2237,13 @@ mod publishing_transactions {
                     "publication must not replace the transaction"
                 );
                 for (index, receipt) in receipts.iter().enumerate() {
-                    let row = sqlx::query(&format!("SELECT * FROM {table} WHERE task_id = $1"))
-                        .bind(receipt.task_id as i64)
-                        .fetch_one(&mut *transaction)
-                        .await
-                        .unwrap();
+                    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "SELECT * FROM {table} WHERE task_id = $1"
+                    )))
+                    .bind(receipt.task_id as i64)
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .unwrap();
                     assert_eq!(row.get::<String, _>("task_name"), EchoTaskSpec::NAME);
                     assert_eq!(
                         row.get::<String, _>("payload_json"),
@@ -2262,9 +2267,9 @@ mod publishing_transactions {
                     "commit" => {
                         transaction.commit().await.unwrap();
                         assert_eq!(counts(&mut f.observer, table).await, (1, 2));
-                        let ids: Vec<i64> = sqlx::query_scalar(&format!(
+                        let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                             "SELECT task_id FROM {table} ORDER BY task_id"
-                        ))
+                        )))
                         .fetch_all(&mut f.observer)
                         .await
                         .unwrap();
@@ -2414,12 +2419,9 @@ mod publishing_transactions {
         let mut f = Fixture::new().await;
         for id in [-1_i64, 9_007_199_254_740_992, i64::MAX] {
             f.observer
-                .execute(
-                    format!(
-                        "ALTER SEQUENCE bellows_tasks_task_id_seq MINVALUE -1 RESTART WITH {id}"
-                    )
-                    .as_str(),
-                )
+                .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "ALTER SEQUENCE bellows_tasks_task_id_seq MINVALUE -1 RESTART WITH {id}"
+                ))))
                 .await
                 .unwrap();
             let mut transaction = f.pool.begin().await.unwrap();
@@ -2752,7 +2754,9 @@ async fn test_postgres_publishing_error_sources_no_retries_and_id_range() {
     // Native PostgreSQL receipts retain the full nonnegative i64 range, not a JS safe-integer cap.
     for id in [9_007_199_254_740_992_i64, i64::MAX] {
         admin
-            .execute(format!("ALTER SEQUENCE bellows_tasks_task_id_seq RESTART WITH {id}").as_str())
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "ALTER SEQUENCE bellows_tasks_task_id_seq RESTART WITH {id}"
+            ))))
             .await
             .unwrap();
         assert_eq!(
@@ -2900,7 +2904,9 @@ async fn test_postgres_execution_named_schema_without_listener() {
     let execution_url = format!("{}?application_name={application_name}", database.url());
     let mut admin = PgConnection::connect(database.url()).await.unwrap();
     admin
-        .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+        .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema}\""
+        ))))
         .await
         .unwrap();
     let backend = PostgresExecutionBackend::connect_with_options(
@@ -2924,9 +2930,9 @@ async fn test_postgres_execution_named_schema_without_listener() {
         .await
         .unwrap();
 
-    let task_id: i64 = sqlx::query_scalar(&format!(
+    let task_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {table} (task_name, payload_json) VALUES ($1, $2) RETURNING task_id"
-    ))
+    )))
     .bind(EchoTaskSpec::NAME)
     .bind(
         serde_json::to_string(&EchoTaskPayload {
@@ -2997,9 +3003,9 @@ async fn test_postgres_execution_named_schema_without_listener() {
     // Verify ownership while processing is gated. This also lets SQLx's asynchronous connection
     // return finish before finalization, so the serial count below measures listener overhead,
     // not overlapping pool checkout/release for an immediately completing worker.
-    let lease: (Option<i64>, Option<i64>) = sqlx::query_as(&format!(
+    let lease: (Option<i64>, Option<i64>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT lease_worker_id, available_from_unix_ms FROM {table} WHERE task_id = $1"
-    ))
+    )))
     .bind(i64::try_from(task_id).unwrap())
     .fetch_one(&mut admin)
     .await
@@ -3015,10 +3021,11 @@ async fn test_postgres_execution_named_schema_without_listener() {
     release_signal.add_permits(1);
     execution.await.unwrap();
     assert!(processed_rx.recv().await.is_none());
-    let remaining: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
+    let remaining: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
     assert_eq!(remaining, 0, "row removal must commit before returning");
 
     // This serial workload uses one pooled connection, with no additional dedicated listener.
@@ -3071,7 +3078,9 @@ async fn test_postgres_execution_delivers_callbacks() {
         let options = if named_schema {
             let schema = format!("callbacks_{}", unique_suffix());
             admin
-                .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+                .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "CREATE SCHEMA \"{schema}\""
+                ))))
                 .await
                 .unwrap();
             PostgresBackendOptions {
@@ -3113,10 +3122,11 @@ async fn test_postgres_execution_delivers_callbacks() {
             Some(schema) => format!("\"{schema}\".bellows_tasks"),
             None => "bellows_tasks".to_owned(),
         };
-        let remaining: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&mut admin)
-            .await
-            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&mut admin)
+                .await
+                .unwrap();
         assert_eq!(remaining, 0);
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), awaitable.wait())
@@ -3146,7 +3156,9 @@ async fn test_postgres_named_schema_dispatch_and_reinitialization() {
     let schema = format!("tasks_{}", unique_suffix());
     let mut admin = PgConnection::connect(database.url()).await.unwrap();
     admin
-        .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+        .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema}\""
+        ))))
         .await
         .unwrap();
     initialize_postgres_schema(database.url(), &schema)
@@ -3211,10 +3223,11 @@ async fn test_postgres_named_schema_dispatch_and_reinitialization() {
     assert_eq!(processed_rx.recv().await.unwrap().name, "Bob");
     handle.drain().await;
     assert!(processed_rx.recv().await.is_none());
-    let remaining: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
+    let remaining: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
     assert_eq!(remaining, 0);
     let default_table: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('public.bellows_tasks')::text")
@@ -3262,7 +3275,9 @@ async fn test_postgres_missing_schema_does_not_fall_back() {
 
     // A failed initialization must leave the pool usable for a later administrative retry.
     admin
-        .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+        .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema}\""
+        ))))
         .await
         .unwrap();
     backend.initialize().await.unwrap();
@@ -3279,7 +3294,9 @@ async fn test_postgres_named_schema_task_operations() {
     let table = format!("\"{schema}\".bellows_tasks");
     let mut admin = PgConnection::connect(database.url()).await.unwrap();
     admin
-        .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+        .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema}\""
+        ))))
         .await
         .unwrap();
     let backend = PostgresBackend::connect_with_options(
@@ -3421,10 +3438,11 @@ async fn test_postgres_named_schema_task_operations() {
         .finish::<AckTaskSpec>(17, future.task_id, (), None)
         .await
         .unwrap();
-    let remaining: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
+    let remaining: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
     assert_eq!(
         remaining, 0,
         "published completion must remove rows before returning"
@@ -3496,9 +3514,9 @@ async fn task_state(
     table: &str,
     task_id: u64,
 ) -> (Option<i64>, Option<i64>, Option<i64>) {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT lease_worker_id, available_from_unix_ms, callback_id FROM {table} WHERE task_id = $1"
-    ))
+    )))
     .bind(i64::try_from(task_id).unwrap())
     .fetch_one(admin)
     .await
@@ -3506,9 +3524,9 @@ async fn task_state(
 }
 
 async fn make_task_available(admin: &mut PgConnection, table: &str, task_id: u64) {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET available_from_unix_ms = NULL WHERE task_id = $1"
-    ))
+    )))
     .bind(i64::try_from(task_id).unwrap())
     .execute(admin)
     .await
@@ -3553,7 +3571,10 @@ impl TestDatabase {
                 .expect("failed to connect to local postgres on localhost:5432");
 
         admin
-            .execute(format!(r#"CREATE DATABASE "{}""#, database_name).as_str())
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"CREATE DATABASE "{}""#,
+                database_name
+            ))))
             .await
             .expect("failed to create temporary postgres test database");
 
@@ -3574,23 +3595,23 @@ impl TestDatabase {
                 .expect("failed to connect to local postgres on localhost:5432 for cleanup");
 
         admin
-            .execute(
-                format!(
-                    r#"
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"
 SELECT pg_terminate_backend(pid)
 FROM pg_stat_activity
 WHERE datname = '{database_name}'
   AND pid <> pg_backend_pid()
 "#,
-                    database_name = self.database_name
-                )
-                .as_str(),
-            )
+                database_name = self.database_name
+            ))))
             .await
             .expect("failed to terminate temporary postgres test database connections");
 
         admin
-            .execute(format!(r#"DROP DATABASE "{}""#, self.database_name).as_str())
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                r#"DROP DATABASE "{}""#,
+                self.database_name
+            ))))
             .await
             .expect("failed to drop temporary postgres test database");
     }
