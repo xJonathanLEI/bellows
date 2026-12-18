@@ -1,9 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { SqliteBackend } from "../src/backends/sqlite.js";
 import {
   definePublishTask,
   defineSingletonTask,
+  LeaseLostError,
   TaskFailure,
   TaskSuccess,
   TaskUnavailableError,
@@ -81,6 +82,42 @@ afterEach(async () => {
   for (const resource of resources.splice(0)) {
     await resource.close();
   }
+});
+
+test("sqlite renewal uses one statement and only signals the current owner’s update", async () => {
+  const database = track(new TestSqliteDatabase());
+  const backend = track(await SqliteBackend.connect(database.url));
+  await backend.initialize();
+  const expired = Date.now() - 1_000;
+  const { taskId } = await backend.claimSingleton(singletonTask, 17, expired);
+  await backend.claimSingleton(singletonTask, 18, expired);
+  const signals = await backend.subscribe(singletonTask);
+  const deadline = Date.now() + 60_000;
+
+  const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+  try {
+    expect(await backend.renew(18, taskId, deadline)).toEqual({
+      newExpirationMs: deadline,
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+  } finally {
+    prepare.mockRestore();
+  }
+
+  await expect(backend.renew(17, taskId, expired)).rejects.toBeInstanceOf(
+    LeaseLostError,
+  );
+  await expect(
+    backend.claimSingleton(singletonTask, 17, deadline),
+  ).rejects.toMatchObject({ expirationMs: deadline });
+
+  signals.close();
+  expect(await signals.recv()).toEqual({
+    type: "new-task-available",
+    taskId,
+    availableFromMs: deadline,
+  });
+  expect(await signals.recv()).toBeNull();
 });
 
 test("sqlite backend", async () => {

@@ -320,25 +320,24 @@ WHERE task_name = ?
     taskId: number,
     leaseExpirationMs: number,
   ): Promise<RenewedTaskLease> {
-    const result = this.database
+    // Consume the whole statement (at most one row) before signaling success.
+    const [updated] = this.database
       .prepare(
         `
 UPDATE bellows_tasks
 SET available_from_unix_ms = ?
 WHERE task_id = ?
   AND lease_worker_id = ?
+RETURNING task_name
         `,
       )
-      .run(leaseExpirationMs, taskId, workerId);
+      .all(leaseExpirationMs, taskId, workerId) as { task_name: string }[];
 
-    if (result.changes === 0) {
+    if (!updated) {
       throw new LeaseLostError();
     }
 
-    const row = this.database
-      .prepare("SELECT task_name FROM bellows_tasks WHERE task_id = ?")
-      .get(taskId) as { task_name: string };
-    this.emitSignalIfRegistered(row.task_name, taskId, leaseExpirationMs);
+    this.emitSignalIfRegistered(updated.task_name, taskId, leaseExpirationMs);
 
     return { newExpirationMs: leaseExpirationMs };
   }

@@ -217,7 +217,7 @@ impl SqliteBackend {
         }
     }
 
-    fn emit_signal(&self, task_name: &'static str, task_id: u64, available_from: Option<Instant>) {
+    fn emit_signal(&self, task_name: &str, task_id: u64, available_from: Option<Instant>) {
         if let Some(signal_tx) = self
             .shared
             .signals
@@ -681,49 +681,31 @@ WHERE task_name = ?
         })?;
         let lease_expiration_unix_ms = instant_to_unix_ms(lease_expiration);
 
-        let result = sqlx::query(
+        // The primary key bounds RETURNING to one row. Drain the statement through
+        // SQLITE_DONE so an implicit commit failure cannot look like a renewal.
+        let task_name = sqlx::query_scalar::<_, String>(
             r#"
 UPDATE bellows_tasks
 SET available_from_unix_ms = ?
 WHERE task_id = ?
   AND lease_worker_id = ?
+RETURNING task_name
 "#,
         )
         .bind(lease_expiration_unix_ms)
         .bind(task_id_db)
         .bind(worker_id_db)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
-        .map_err(|err| RenewTaskError::Backend(Box::new(SqliteBackendError::Sqlx(err))))?;
+        .map_err(|err| RenewTaskError::Backend(Box::new(SqliteBackendError::Sqlx(err))))?
+        .pop()
+        .ok_or(RenewTaskError::LeaseLost)?;
 
-        if result.rows_affected() == 0 {
-            Err(RenewTaskError::LeaseLost)
-        } else {
-            let task_name = sqlx::query("SELECT task_name FROM bellows_tasks WHERE task_id = ?")
-                .bind(task_id_db)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|err| RenewTaskError::Backend(Box::new(SqliteBackendError::Sqlx(err))))?
-                .get::<String, _>("task_name");
+        self.emit_signal(&task_name, task_id, Some(lease_expiration));
 
-            let registered_task_name = {
-                self.shared
-                    .signals
-                    .lock()
-                    .expect("sqlite backend signal registry mutex should not be poisoned")
-                    .keys()
-                    .copied()
-                    .find(|registered_task_name| **registered_task_name == task_name)
-            };
-
-            if let Some(task_name) = registered_task_name {
-                self.emit_signal(task_name, task_id, Some(lease_expiration));
-            }
-
-            Ok(RenewedTaskLease {
-                new_expiration: lease_expiration,
-            })
-        }
+        Ok(RenewedTaskLease {
+            new_expiration: lease_expiration,
+        })
     }
 
     async fn fail(
@@ -761,20 +743,7 @@ RETURNING task_name
             return Err(FailTaskError::LeaseLost);
         };
 
-        let task_name = updated.get::<String, _>("task_name");
-        let registered_task_name = {
-            self.shared
-                .signals
-                .lock()
-                .expect("sqlite backend signal registry mutex should not be poisoned")
-                .keys()
-                .copied()
-                .find(|registered_task_name| **registered_task_name == task_name)
-        };
-
-        if let Some(task_name) = registered_task_name {
-            self.emit_signal(task_name, task_id, available_from);
-        }
+        self.emit_signal(updated.get("task_name"), task_id, available_from);
 
         Ok(FailedTask { task_id })
     }
@@ -912,7 +881,6 @@ RETURNING task_name, callback_id
             .await
             .map_err(|err| FinishTaskError::Backend(Box::new(SqliteBackendError::Sqlx(err))))?;
 
-        let task_name = finished_row.get::<String, _>("task_name");
         let callback_id = finished_row.get::<Option<i64>, _>("callback_id");
 
         if let Some(callback_id) = callback_id
@@ -926,19 +894,7 @@ RETURNING task_name, callback_id
             crate::ActivationStrategyKind::Singleton
         ) || available_from.is_some()
         {
-            let registered_task_name = {
-                self.shared
-                    .signals
-                    .lock()
-                    .expect("sqlite backend signal registry mutex should not be poisoned")
-                    .keys()
-                    .copied()
-                    .find(|registered_task_name| **registered_task_name == task_name)
-            };
-
-            if let Some(task_name) = registered_task_name {
-                self.emit_signal(task_name, task_id, available_from);
-            }
+            self.emit_signal(finished_row.get("task_name"), task_id, available_from);
         }
 
         Ok(FinishedTask { task_id })

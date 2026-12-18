@@ -9,8 +9,9 @@ use std::{
 };
 
 use bellows::{
-    Backend, PublishTrigger, SingletonTrigger, TaskDefinition, TaskFailure, TaskPublishingBackend,
-    TaskResult, TaskSuccess, Worker, WorkerFactory, backends::sqlite::SqliteBackend,
+    Backend, PublishTrigger, SingletonTrigger, TaskDefinition, TaskExecutionBackend, TaskFailure,
+    TaskPublishingBackend, TaskResult, TaskSuccess, Worker, WorkerFactory,
+    backends::{ClaimTaskError, RenewTaskError, sqlite::SqliteBackend},
     dispatcher::WorkerDispatcher,
 };
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,6 @@ struct EchoTaskSpec;
 
 #[tokio::test]
 async fn failed_claim_follow_up_never_reports_an_existing_due_row_missing() {
-    use bellows::{TaskExecutionBackend, backends::ClaimTaskError};
     use sqlx::{Connection, Executor, SqliteConnection};
 
     let database = TestDatabase::new();
@@ -66,6 +66,103 @@ async fn failed_claim_follow_up_never_reports_an_existing_due_row_missing() {
     ).await, Err(ClaimTaskError::TaskUnavailable { available_from: Some(at) }) if at <= Instant::now()));
     admin.close().await.unwrap();
     drop(backend);
+}
+
+#[tokio::test]
+async fn renewal_uses_one_pool_checkout_and_signals_only_the_owned_update() {
+    let checkouts = Arc::new(AtomicUsize::new(0));
+    let counter = checkouts.clone();
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(true) })
+        })
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let backend = SqliteBackend::new(pool);
+    backend.initialize().await.unwrap();
+    let task = backend.publish::<AckTaskSpec>(()).await.unwrap();
+    let expired = Instant::now() - Duration::from_secs(1);
+    backend
+        .claim_published::<AckTaskSpec>(17, task.task_id, expired)
+        .await
+        .unwrap();
+    let mut signals = backend.subscribe::<AckTaskSpec>().await.unwrap();
+    let mut unrelated = backend.subscribe::<SingletonTaskSpec>().await.unwrap();
+
+    // Expiration permits takeover, but the owner can still renew until that happens.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    checkouts.store(0, Ordering::Relaxed);
+    let lease = backend.renew(17, task.task_id, deadline).await.unwrap();
+    assert_eq!(checkouts.load(Ordering::Relaxed), 1);
+    assert_eq!(lease.new_expiration, deadline);
+    assert!(matches!(
+        backend.renew(18, task.task_id, expired).await,
+        Err(RenewTaskError::LeaseLost)
+    ));
+    assert!(matches!(
+        backend.renew(17, task.task_id + 1, expired).await,
+        Err(RenewTaskError::LeaseLost)
+    ));
+    assert!(matches!(
+        backend
+            .claim_published::<AckTaskSpec>(18, task.task_id, deadline)
+            .await,
+        Err(ClaimTaskError::TaskLeased { .. })
+    ));
+
+    // Closing the senders makes extra or missing notifications observable without sleeps.
+    drop(backend);
+    let signal = signals.recv().await.unwrap();
+    assert_eq!(signal.task_id, Some(task.task_id));
+    assert_eq!(signal.available_from, deadline);
+    assert!(signals.recv().await.is_err());
+    assert!(unrelated.recv().await.is_err());
+}
+
+#[tokio::test]
+async fn renewal_does_not_signal_a_failed_implicit_commit() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteJournalMode};
+
+    let database = TestDatabase::new();
+    let options: sqlx::sqlite::SqliteConnectOptions = database.url().parse().unwrap();
+    let backend = SqliteBackend::connect_with(
+        options
+            .journal_mode(SqliteJournalMode::Delete)
+            .busy_timeout(Duration::ZERO),
+    )
+    .await
+    .unwrap();
+    backend.initialize().await.unwrap();
+    let task = backend
+        .claim_singleton::<SingletonTaskSpec>(17, Instant::now())
+        .await
+        .unwrap();
+    let mut signals = backend.subscribe::<SingletonTaskSpec>().await.unwrap();
+
+    // In rollback-journal mode a reader allows UPDATE ... RETURNING to produce
+    // a row, but prevents the writer from taking the exclusive lock at commit.
+    let mut reader = SqliteConnection::connect(database.url()).await.unwrap();
+    let mut snapshot = reader.begin().await.unwrap();
+    let sql = "SELECT available_from_unix_ms FROM bellows_tasks";
+    let original: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&mut *snapshot)
+        .await
+        .unwrap();
+    let result = backend
+        .renew(17, task.task_id, Instant::now() + Duration::from_secs(60))
+        .await;
+    snapshot.rollback().await.unwrap();
+    assert!(matches!(result, Err(RenewTaskError::Backend(_))));
+    drop(backend);
+    assert!(signals.recv().await.is_err());
+    let stored: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&mut reader)
+        .await
+        .unwrap();
+    assert_eq!(stored, original);
 }
 
 #[derive(Debug, Serialize, Deserialize)]
